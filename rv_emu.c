@@ -12,25 +12,264 @@ static void unsupported(char *s, uint32_t n) {
     exit(-1);
 }
 
+static void emu_r_type(rv_state *state, uint32_t iw) {
+    uint32_t rd = (iw >> 7) & 0b11111;
+    uint32_t rs1 = (iw >> 15) & 0b11111;
+    uint32_t rs2 = (iw >> 20) & 0b11111;
+    uint32_t funct3 = (iw >> 12) & 0b111;
+    uint32_t funct7 = (iw >> 25) & 0b1111111;
+
+    if (funct3 == 0b000) {
+        if (funct7 == 0b0000000) {
+            // ADD
+            state->regs[rd] = state->regs[rs1] + state->regs[rs2];
+        } else if (funct7 == 0b0000001) {
+            // MUL
+            state->regs[rd] = state->regs[rs1] * state->regs[rs2];
+        } else if (funct7 == 0b0100000) {
+            // SUB
+            state->regs[rd] = state->regs[rs1] - state->regs[rs2];
+        } else {
+            unsupported("R-type funct7 ADD", funct7);
+        }
+    } else if (funct3 == 0b101) {
+        if (funct7 == 0b0000000) {
+            // SRL (Shift Right Logical)
+            state->regs[rd] = state->regs[rs1] >> (state->regs[rs2] & 0x3F);
+        } else {
+            unsupported("R-type funct7 SRL", funct7);
+        }
+    } else if (funct3 == 0b001) {
+        if (funct7 == 0b0000000) {
+            // SLL (Shift Left Logical)
+            state->regs[rd] = state->regs[rs1] << (state->regs[rs2] & 0x3F);
+        } else {
+            unsupported("R-type funct7 SLL", funct7);
+        }
+    } else if (funct3 == 0b111) {
+        if (funct7 == 0b0000000) {
+            // AND
+            state->regs[rd] = state->regs[rs1] & state->regs[rs2];
+        } else {
+            unsupported("R-type funct7 AND", funct7);
+        }
+    } else {
+        unsupported("R-type funct3", funct3);
+    }
+    state->pc += 4; // Next instruction
+    if (state->analyze) state->analysis.ir_count++;
+}
+
+static void emu_i_type(rv_state *state, uint32_t iw) {
+    uint32_t rd = (iw >> 7) & 0b11111;
+    uint32_t rs1 = (iw >> 15) & 0b11111;
+    uint32_t funct3 = (iw >> 12) & 0b111;
+    int32_t imm = ((int32_t)iw) >> 20; // Sign-extended immediate
+
+    if (funct3 == 0b000) {
+        // ADDI (also handles LI and MV which are pseudo-instructions that use ADDI)
+        state->regs[rd] = state->regs[rs1] + imm;
+    } else if (funct3 == 0b101) {
+        // SRLI - logical right shift by immediate
+        uint32_t shamt = imm & 0b111111; 
+        state->regs[rd] = state->regs[rs1] >> shamt;
+    } else if (funct3 == 0b111) {
+        // ANDI
+        state->regs[rd] = state->regs[rs1] & imm;
+    } else {
+        unsupported("I-type funct3", funct3);
+    }
+    state->pc += 4;
+    if (state->analyze) state->analysis.ir_count++;
+}
+
+static void emu_b_type(rv_state *state, uint32_t iw) {
+    uint32_t rs1 = (iw >> 15) & 0b11111;
+    uint32_t rs2 = (iw >> 20) & 0b11111;
+    uint32_t funct3 = (iw >> 12) & 0b111;
+    
+    // Immediate decoding for B-type
+    uint32_t imm12 = (iw >> 31) & 0b1;
+    uint32_t imm11 = (iw >> 7) & 0b1;
+    uint32_t imm10_5 = (iw >> 25) & 0b111111;
+    uint32_t imm4_1 = (iw >> 8) & 0b1111;
+    
+    // Reconstruct immediate in correct order and multiply by 2 (for byte addressing)
+    int32_t offset = ((imm12 << 12) | (imm11 << 11) | (imm10_5 << 5) | (imm4_1 << 1));
+    // Sign extend
+    if (imm12) {
+        offset |= 0xFFFFE000;
+    }
+
+    bool take_branch = false;
+    if (funct3 == 0b100) {
+        // For BGT rs1,rs2 we want rs1 > rs2
+        take_branch = (int64_t)state->regs[rs2] > (int64_t)state->regs[rs1];
+    } else if (funct3 == 0b001) {
+        // BNE - Branch if Not Equal
+        take_branch = state->regs[rs1] != state->regs[rs2];
+    } else {
+        unsupported("B-type funct3", funct3);
+    }
+
+    if (take_branch) {
+        state->pc = state->pc + offset;
+        if (state->analyze) state->analysis.b_taken++;
+    } else {
+        state->pc += 4;
+        if (state->analyze) state->analysis.b_not_taken++;
+    }
+}
+
+static void emu_jalr(rv_state *state, uint32_t iw) {
+    uint32_t rd = (iw >> 7) & 0b11111;
+    uint32_t rs1 = (iw >> 15) & 0b11111;
+    int32_t imm = ((int32_t)iw) >> 20;    // Sign-extended immediate
+
+    uint64_t next_pc = state->pc + 4;
+    
+    // Calculate target address: x[rs1] + sext(immediate)
+    state->pc = (state->regs[rs1] + imm) & ~1; 
+
+    // Save return address if rd is not x0
+    if (rd != 0) {
+        state->regs[rd] = next_pc;
+    }
+    if (state->analyze) state->analysis.j_count++;
+}
+
+static void emu_load(rv_state *state, uint32_t iw) {
+    uint32_t rd = (iw >> 7) & 0b11111;
+    uint32_t rs1 = (iw >> 15) & 0b11111;
+    uint32_t funct3 = (iw >> 12) & 0b111;
+    int32_t imm = ((int32_t)iw) >> 20; // Sign-extended immediate
+
+    uint64_t addr = state->regs[rs1] + imm;
+    
+    // For now, we'll just load from the stack
+    // In a real implementation, this would handle all memory regions
+    if (addr >= (uint64_t)&state->stack[0] && 
+        addr < (uint64_t)&state->stack[STACK_SIZE]) {
+        uint64_t *ptr = (uint64_t*)addr;
+        state->regs[rd] = *ptr;
+    } else {
+        unsupported("Load address out of bounds", addr);
+    }
+    
+    state->pc += 4;
+    if (state->analyze) {
+        state->analysis.ld_count++;
+        state->analysis.ir_count++; // Loads are I-type instructions
+    }
+}
+
+static void emu_store(rv_state *state, uint32_t iw) {
+    uint32_t rs1 = (iw >> 15) & 0b11111;
+    uint32_t rs2 = (iw >> 20) & 0b11111;
+    uint32_t funct3 = (iw >> 12) & 0b111;
+    
+    // Immediate decoding for S-type
+    uint32_t imm11_5 = (iw >> 25) & 0b1111111;
+    uint32_t imm4_0 = (iw >> 7) & 0b11111;
+    int32_t imm = ((imm11_5 << 5) | imm4_0);
+    // Sign extend
+    if (imm11_5 & 0x40) {
+        imm |= 0xFFFFF800;
+    }
+
+    uint64_t addr = state->regs[rs1] + imm;
+    
+    // For now, we'll just store to the stack
+    // In a real implementation, this would handle all memory regions
+    if (addr >= (uint64_t)&state->stack[0] && 
+        addr < (uint64_t)&state->stack[STACK_SIZE]) {
+        uint64_t *ptr = (uint64_t*)addr;
+        *ptr = state->regs[rs2];
+    } else {
+        unsupported("Store address out of bounds", addr);
+    }
+    
+    state->pc += 4;
+    if (state->analyze) {
+        state->analysis.st_count++;
+    }
+}
+
 static void rv_one(rv_state *state) {
-    uint32_t iw  = *((uint32_t*) state->pc);
-    //iw = cache_lookup(&state->i_cache, (uint64_t) state->pc);
+    uint32_t iw;
+    if (state->cache_sim) {
+        iw = cache_lookup(&state->i_cache, (uint64_t)state->pc);
+    } else {
+        iw = *((uint32_t*) state->pc);
+    }
+    uint32_t opcode = iw & 0b1111111;
 
-    uint32_t opcode = get_bits(iw, 0, 7);
-
+    if (state->analyze) state->analysis.i_count++;
 
 #if DEBUG
     printf("iw: %x\n", iw);
 #endif
 
     switch (opcode) {
+        case 0b0110011:
+            // R-type instructions (add, mul, etc)
+            emu_r_type(state, iw);
+            break;
+        case 0b0010011:
+            // I-type instructions (addi, srli)
+            emu_i_type(state, iw);
+            break;
+        case 0b0000011:
+            // Load instructions
+            emu_load(state, iw);
+            break;
+        case 0b0100011:
+            // Store instructions
+            emu_store(state, iw);
+            break;
+        case 0b1100011:
+            // B-type instructions (bgt)
+            emu_b_type(state, iw);
+            break;
+        case 0b1100111:
+            // JALR (aka RET)
+            emu_jalr(state, iw);
+            break;
+        case 0b1101111:
+            // JAL (also handles J pseudo-instruction)
+            {
+                uint32_t rd = (iw >> 7) & 0b11111;
+                // Reconstruct immediate for J-type instruction
+                uint32_t imm20 = (iw >> 31) & 0b1;
+                uint32_t imm10_1 = (iw >> 21) & 0b1111111111;
+                uint32_t imm11 = (iw >> 20) & 0b1;
+                uint32_t imm19_12 = (iw >> 12) & 0b11111111;
+                
+                // Assemble immediate in correct order and multiply by 2 for byte addressing
+                int32_t offset = ((imm20 << 20) | (imm19_12 << 12) | 
+                                (imm11 << 11) | (imm10_1 << 1)) << 0;
+                // Sign extend if necessary
+                if (imm20) {
+                    offset |= 0xFFE00000;
+                }
+                
+                // Save return address if rd is not x0
+                if (rd != 0) {
+                    state->regs[rd] = state->pc + 4;
+                }
+                
+                // Jump
+                state->pc = state->pc + offset;
+                if (state->analyze) state->analysis.j_count++;
+            }
+            break;
         default:
-            unsupported("Unknown opcode: ", opcode);
+            unsupported("Unknown opcode", opcode);
     }
 }
 
 void rv_init(rv_state *state, uint32_t *target, 
-             uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+            uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
     state->pc = (uint64_t) target;
     state->regs[RV_A0] = a0;
     state->regs[RV_A1] = a1;
