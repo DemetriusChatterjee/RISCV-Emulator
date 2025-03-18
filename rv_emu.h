@@ -47,7 +47,7 @@ typedef struct {
 } rv_analysis;
 
 // Cache types
-typedef enum {CACHE_NONE, CACHE_DM, CACHE_SA} cache_type; 
+typedef enum {CACHE_NONE, CACHE_DM, CACHE_SA} cache_type;
 
 #define CACHE_MAX_SLOTS 4096
 #define CACHE_MAX_BLOCK_SIZE 4
@@ -98,7 +98,7 @@ typedef struct {
 } rv_state;
 
 
-void rv_init(rv_state *state, uint32_t *target, 
+void rv_init(rv_state *state, uint32_t *target,
              uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
 uint64_t rv_emulate(rv_state *state);
 void rv_print(rv_analysis *analysis);

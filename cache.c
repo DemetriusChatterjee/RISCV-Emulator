@@ -2,7 +2,7 @@
 #include <stdlib.h>
 
 #include "rv_emu.h"
-    
+
 void cache_init(struct cache_st *csp) {
     if (csp->type == CACHE_NONE) {
         return;
@@ -65,13 +65,13 @@ void cache_print(struct cache_st *csp, char *name) {
     printf("Block size    = %d words\n", csp->block_size);
     printf("Ways          = %d\n", csp->ways);
     printf("References    = %d\n", csp->refs);
-    printf("Hits          = %d (%.2f%% hit ratio)\n", csp->hits, 
+    printf("Hits          = %d (%.2f%% hit ratio)\n", csp->hits,
            ((double) csp->hits / (double) csp->refs) * 100.00);
     printf("Misses        = %d (%.2f%% miss ratio)\n", csp->misses,
-           ((double) csp->misses / (double) csp->refs) * 100.00);    
+           ((double) csp->misses / (double) csp->refs) * 100.00);
     printf("Misses (cold) = %d\n", csp->misses_cold);
     printf("Misses (hot)  = %d\n", csp->misses_hot);
-    printf("%% Used        = %.2f%%\n", ((double) num_slots_used / (double) csp->size) * 100.0);    
+    printf("%% Used        = %.2f%%\n", ((double) num_slots_used / (double) csp->size) * 100.0);
 }
 
 // Helper function to find LRU slot in a set
@@ -152,12 +152,12 @@ uint32_t cache_lookup_dm(struct cache_st *csp, uint64_t addr) {
                 slot->block[i] = *((uint32_t *)curr_addr);
             }
         }
-        
+
         slot->valid = 1;
         slot->tag = tag;
         data = slot->block[b_index];
     }
-    
+
     return data;
 }
 
@@ -216,7 +216,7 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
             // Find LRU slot in the set
             slot = find_lru_slot(csp, set_base, csp->ways);
             verbose("  cache tag (%X) miss for set %d tag %X addr %X (evict LRU)\n",
-                    slot->tag, set_index, tag, addr, 
+                    slot->tag, set_index, tag, addr,
                     ((slot->tag << (csp->index_bits + 2)) | (set_index << 2)));
             csp->misses += 1;
             csp->misses_hot += 1;
