@@ -24,8 +24,8 @@ static void emu_r_type(rv_state *state, uint32_t iw) {
             // ADD
             state->regs[rd] = state->regs[rs1] + state->regs[rs2];
         } else if (funct7 == 0b0000001) {
-            // MUL
-            state->regs[rd] = state->regs[rs1] * state->regs[rs2];
+            // MUL - signed multiplication
+            state->regs[rd] = (int64_t)state->regs[rs1] * (int64_t)state->regs[rs2];
         } else if (funct7 == 0b0100000) {
             // SUB
             state->regs[rd] = state->regs[rs1] - state->regs[rs2];
@@ -53,6 +53,26 @@ static void emu_r_type(rv_state *state, uint32_t iw) {
         } else {
             unsupported("R-type funct7 AND", funct7);
         }
+    } else if (funct3 == 0b110) {
+        if (funct7 == 0b0000000) {
+            // OR
+            state->regs[rd] = state->regs[rs1] | state->regs[rs2];
+        } else if (funct7 == 0b0000001) {
+            // REM (Remainder)
+            state->regs[rd] = (int64_t)state->regs[rs1] % (int64_t)state->regs[rs2];
+        } else {
+            unsupported("R-type funct7 OR", funct7);
+        }
+    } else if (funct3 == 0b100) {
+        if (funct7 == 0b0000000) {
+            // XOR: Full 64-bit XOR
+            state->regs[rd] = state->regs[rs1] ^ state->regs[rs2];
+        } else if (funct7 == 0b0000001) {
+            // DIV (signed)
+            state->regs[rd] = (int64_t)state->regs[rs1] / (int64_t)state->regs[rs2];
+        } else {
+            unsupported("R-type funct7 XOR", funct7);
+        }
     } else {
         unsupported("R-type funct3", funct3);
     }
@@ -76,6 +96,10 @@ static void emu_i_type(rv_state *state, uint32_t iw) {
     } else if (funct3 == 0b111) {
         // ANDI
         state->regs[rd] = state->regs[rs1] & imm;
+    } else if (funct3 == 0b001) {
+        // SLLI - logical left shift by immediate
+        uint32_t shamt = imm & 0b111111;
+        state->regs[rd] = state->regs[rs1] << shamt;
     } else {
         unsupported("I-type funct3", funct3);
     }
@@ -103,11 +127,17 @@ static void emu_b_type(rv_state *state, uint32_t iw) {
 
     bool take_branch = false;
     if (funct3 == 0b100) {
-        // For BGT rs1,rs2 we want rs1 > rs2
-        take_branch = (int64_t)state->regs[rs2] > (int64_t)state->regs[rs1];
+        // BLT: Branch Less Than
+        take_branch = (int64_t)state->regs[rs1] < (int64_t)state->regs[rs2];
     } else if (funct3 == 0b001) {
         // BNE - Branch if Not Equal
         take_branch = state->regs[rs1] != state->regs[rs2];
+    } else if (funct3 == 0b000) {
+        // BEQ - Branch if Equal
+        take_branch = state->regs[rs1] == state->regs[rs2];
+    } else if (funct3 == 0b101) {   
+        // BGE - Branch if Greater or Equal
+        take_branch = (int64_t)state->regs[rs1] >= (int64_t)state->regs[rs2];
     } else {
         unsupported("B-type funct3", funct3);
     }
@@ -146,20 +176,27 @@ static void emu_load(rv_state *state, uint32_t iw) {
 
     uint64_t addr = state->regs[rs1] + imm;
     
-    // For now, we'll just load from the stack
-    // In a real implementation, this would handle all memory regions
-    if (addr >= (uint64_t)&state->stack[0] && 
-        addr < (uint64_t)&state->stack[STACK_SIZE]) {
-        uint64_t *ptr = (uint64_t*)addr;
-        state->regs[rd] = *ptr;
+    if (funct3 == 0b000) { // LB (byte, signed)
+        state->regs[rd] = *(int8_t*)addr;
+    } else if (funct3 == 0b001) { // LH (halfword, signed)
+        state->regs[rd] = *(int16_t*)addr;
+    } else if (funct3 == 0b010) { // LW (word, signed)
+        state->regs[rd] = *(int32_t*)addr;
+    } else if (funct3 == 0b011) { // LD (doubleword)
+        state->regs[rd] = *(int64_t*)addr;
+    } else if (funct3 == 0b100) { // LBU (byte, unsigned)
+        state->regs[rd] = *(uint8_t*)addr;
+    } else if (funct3 == 0b101) { // LHU (halfword, unsigned)
+        state->regs[rd] = *(uint16_t*)addr;
+    } else if (funct3 == 0b110) { // LWU (word, unsigned)
+        state->regs[rd] = *(uint32_t*)addr;
     } else {
-        unsupported("Load address out of bounds", addr);
+        unsupported("Load funct3", funct3);
     }
     
     state->pc += 4;
     if (state->analyze) {
         state->analysis.ld_count++;
-        state->analysis.ir_count++; // Loads are I-type instructions
     }
 }
 
@@ -179,16 +216,18 @@ static void emu_store(rv_state *state, uint32_t iw) {
 
     uint64_t addr = state->regs[rs1] + imm;
     
-    // For now, we'll just store to the stack
-    // In a real implementation, this would handle all memory regions
-    if (addr >= (uint64_t)&state->stack[0] && 
-        addr < (uint64_t)&state->stack[STACK_SIZE]) {
-        uint64_t *ptr = (uint64_t*)addr;
-        *ptr = state->regs[rs2];
+    if (funct3 == 0b000) { // SB (store byte)
+        *(uint8_t*)addr = state->regs[rs2] & 0xFF;
+    } else if (funct3 == 0b001) { // SH (store halfword)
+        *(uint16_t*)addr = state->regs[rs2] & 0xFFFF;
+    } else if (funct3 == 0b010) { // SW (store word)
+        *(uint32_t*)addr = state->regs[rs2] & 0xFFFFFFFF;
+    } else if (funct3 == 0b011) { // SD (store doubleword)
+        *(uint64_t*)addr = state->regs[rs2];
     } else {
-        unsupported("Store address out of bounds", addr);
+        unsupported("Store funct3", funct3);
     }
-    
+
     state->pc += 4;
     if (state->analyze) {
         state->analysis.st_count++;
@@ -269,19 +308,40 @@ static void rv_one(rv_state *state) {
 }
 
 void rv_init(rv_state *state, uint32_t *target, 
-            uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
-    state->pc = (uint64_t) target;
+             uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+    int i;
+
+    // Initialize registers
+    for (i = 0; i < RV_NUM_REGS; i++) {
+        state->regs[i] = 0;
+    }
+
+    // Set initial register values
     state->regs[RV_A0] = a0;
     state->regs[RV_A1] = a1;
     state->regs[RV_A2] = a2;
     state->regs[RV_A3] = a3;
+    state->regs[RV_SP] = (uint64_t)(state->stack + STACK_SIZE - 16);
+    state->pc = (uint64_t)target;
+    state->code_start = (uint64_t)target;  // Store initial code start address
 
-    state->regs[RV_ZERO] = 0;  // zero is always 0  (:
-    state->regs[RV_RA] = RV_STOP;
-    state->regs[RV_SP] = (uint64_t) &state->stack[STACK_SIZE];
+    // Initialize analysis counters
+    state->analysis.i_count = 0;
+    state->analysis.ir_count = 0;
+    state->analysis.ld_count = 0;
+    state->analysis.st_count = 0;
+    state->analysis.j_count = 0;
+    state->analysis.b_taken = 0;
+    state->analysis.b_not_taken = 0;
 
-    memset(&state->analysis, 0, sizeof(rv_analysis));
-    cache_init(&state->i_cache);
+    // Initialize instruction cache with memory region information
+    if (state->cache_sim) {
+        state->i_cache.stack = state->stack;
+        state->i_cache.stack_size = STACK_SIZE;
+        state->i_cache.code_start = target;
+        state->i_cache.code_size = 4096; // Assuming max code size of 4KB
+        cache_init(&state->i_cache);
+    }
 }
 
 uint64_t rv_emulate(rv_state *state) {

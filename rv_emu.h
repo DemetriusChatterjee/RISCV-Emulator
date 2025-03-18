@@ -75,11 +75,17 @@ struct cache_st {
     int misses_cold;
     int misses_hot;
     int slots_used;
+    // Memory region information
+    uint8_t *stack;
+    size_t stack_size;
+    uint32_t *code_start;
+    size_t code_size;
 };
 
 typedef struct {
     uint64_t regs[RV_NUM_REGS];
     uint64_t pc;
+    uint64_t code_start;  // Store initial code start address
 
     uint8_t stack[STACK_SIZE];
 
