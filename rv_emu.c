@@ -178,8 +178,6 @@ static void emu_load(rv_state *state, uint32_t iw) {
 
     if (funct3 == 0b000) { // LB (byte, signed)
         state->regs[rd] = *(int8_t*)addr;
-    } else if (funct3 == 0b001) { // LH (halfword, signed)
-        state->regs[rd] = *(int16_t*)addr;
     } else if (funct3 == 0b010) { // LW (word, signed)
         state->regs[rd] = *(int32_t*)addr;
     } else if (funct3 == 0b011) { // LD (doubleword)
