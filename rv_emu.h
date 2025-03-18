@@ -47,7 +47,7 @@ typedef struct {
 } rv_analysis;
 
 // Cache types
-typedef enum {CACHE_NONE, CACHE_DM, CACHE_SA} cache_type;
+typedef enum {CACHE_NONE, CACHE_DM, CACHE_SA} cache_type; 
 
 #define CACHE_MAX_SLOTS 4096
 #define CACHE_MAX_BLOCK_SIZE 4
@@ -75,17 +75,11 @@ struct cache_st {
     int misses_cold;
     int misses_hot;
     int slots_used;
-    // Memory region information
-    uint8_t *stack;
-    size_t stack_size;
-    uint32_t *code_start;
-    size_t code_size;
 };
 
 typedef struct {
     uint64_t regs[RV_NUM_REGS];
     uint64_t pc;
-    uint64_t code_start;  // Store initial code start address
 
     uint8_t stack[STACK_SIZE];
 
@@ -98,7 +92,7 @@ typedef struct {
 } rv_state;
 
 
-void rv_init(rv_state *state, uint32_t *target,
+void rv_init(rv_state *state, uint32_t *target, 
              uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3);
 uint64_t rv_emulate(rv_state *state);
 void rv_print(rv_analysis *analysis);
