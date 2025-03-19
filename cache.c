@@ -121,9 +121,6 @@ uint32_t cache_lookup_dm(struct cache_st *csp, uint64_t addr) {
 }
 
 uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
-    bool hit = false;
-    uint32_t value;
-
     if (0 == csp->size) {
         csp->misses += 1;
         return *((uint32_t *) addr);
@@ -132,63 +129,57 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
     csp->refs += 1;
 
     // Calculate indices and tag
-    uint64_t b_index = (addr >> 2) & (csp->block_size - 1);  // Block offset
+    uint64_t b_index = (addr >> 2) & (csp->block_size - 1);
     int set_index = (addr >> (csp->block_bits + 2)) & csp->index_mask;
     uint64_t tag = addr >> (csp->index_bits + csp->block_bits + 2);
     int set_base = set_index * csp->ways;
 
-    struct cache_slot_st *slot = NULL;
-    struct cache_slot_st *slot_found = NULL;
-    struct cache_slot_st *slot_invalid = NULL;
-
-    // Check each slot in the set
+    // First check for hit
     for (int i = 0; i < csp->ways; i++) {
-        slot = &csp->slots[set_base + i];
-        if (slot->valid) {
-            if (tag == slot->tag) {
-                hit = true;
-                slot_found = slot;
-                csp->hits++;
-                value = slot->block[b_index];
-                slot->timestamp = csp->refs;
-                return value;
-            }
-        } else {
-            slot_invalid = slot;
+        struct cache_slot_st *slot = &csp->slots[set_base + i];
+        if (slot->valid && slot->tag == tag) {
+            csp->hits++;
+            slot->timestamp = csp->refs;
+            return slot->block[b_index];
         }
     }
 
-    // If we get here, we had a miss
-    csp->misses += 1;
-    if (slot_invalid) {
-        slot = slot_invalid;
-        csp->misses_cold += 1;
-    } else {
-        // Find LRU slot in the set
-        uint64_t oldest_time = UINT64_MAX;
-        for (int i = 0; i < csp->ways; i++) {
-            struct cache_slot_st *current = &csp->slots[set_base + i];
-            if (current->timestamp < oldest_time) {
-                oldest_time = current->timestamp;
-                slot = current;
-            }
+    // Cache miss - find an invalid slot if any
+    csp->misses++;
+    struct cache_slot_st *target_slot = NULL;
+    for (int i = 0; i < csp->ways; i++) {
+        if (!csp->slots[set_base + i].valid) {
+            target_slot = &csp->slots[set_base + i];
+            csp->misses_cold++;
+            break;
         }
-        csp->misses_hot += 1;
     }
 
-    // On miss, load the entire block
+    // If no invalid slot, find LRU
+    if (!target_slot) {
+        int lru = 0;
+        uint64_t oldest_time = csp->slots[set_base].timestamp;
+        for (int i = 1; i < csp->ways; i++) {
+            if (csp->slots[set_base + i].timestamp < oldest_time) {
+                oldest_time = csp->slots[set_base + i].timestamp;
+                lru = i;
+            }
+        }
+        target_slot = &csp->slots[set_base + lru];
+        csp->misses_hot++;
+    }
+
+    // Load the block
     uint64_t block_base = addr & ~((1ULL << (csp->block_bits + 2)) - 1);
     for (int i = 0; i < csp->block_size; i++) {
         uint64_t block_addr = block_base + (i << 2);
-        slot->block[i] = *((uint32_t *)block_addr);
+        target_slot->block[i] = *((uint32_t *)block_addr);
     }
     
-    slot->tag = tag;
-    slot->valid = true;
-    slot->timestamp = csp->refs;
-    value = slot->block[b_index];
-    
-    return value;
+    target_slot->tag = tag;
+    target_slot->valid = true;
+    target_slot->timestamp = csp->refs;
+    return target_slot->block[b_index];
 }
 
 
