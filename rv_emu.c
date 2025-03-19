@@ -247,6 +247,12 @@ static void rv_one(rv_state *state) {
     printf("iw: %x\n", iw);
 #endif
 
+    // Add check for null instruction (program termination)
+    if (iw == 0) {
+        state->pc = RV_STOP;
+        return;
+    }
+
     switch (opcode) {
         case 0b0110011:
             // R-type instructions (add, mul, etc)
