@@ -321,7 +321,6 @@ void rv_init(rv_state *state, uint32_t *target,
     state->regs[RV_A3] = a3;
     state->regs[RV_SP] = (uint64_t)(state->stack + STACK_SIZE - 16);
     state->pc = (uint64_t)target;
-    state->code_start = (uint64_t)target;  // Store initial code start address
 
     // Initialize analysis counters
     state->analysis.i_count = 0;
@@ -332,12 +331,8 @@ void rv_init(rv_state *state, uint32_t *target,
     state->analysis.b_taken = 0;
     state->analysis.b_not_taken = 0;
 
-    // Initialize instruction cache with memory region information
+    // Initialize instruction cache
     if (state->cache_sim) {
-        state->i_cache.stack = state->stack;
-        state->i_cache.stack_size = STACK_SIZE;
-        state->i_cache.code_start = target;
-        state->i_cache.code_size = 4096; // Assuming max code size of 4KB
         cache_init(&state->i_cache);
     }
 }

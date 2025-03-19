@@ -4,34 +4,47 @@
 #include "rv_emu.h"
     
 void cache_init(struct cache_st *csp) {
-
     if (csp->type == CACHE_NONE) {
         return;
     }
 
+    // Validate cache parameters
+    if (csp->size <= 0 || csp->block_size <= 0 || csp->ways <= 0) {
+        csp->type = CACHE_NONE;  // Disable cache if invalid parameters
+        return;
+    }
+
+    // Ensure size is power of 2
+    if ((csp->size & (csp->size - 1)) != 0) {
+        csp->type = CACHE_NONE;
+        return;
+    }
+
+    // Calculate masks and bits
     csp->block_mask = (csp->block_size) - 1;
     csp->index_mask = ((csp->size / csp->block_size) / csp->ways) - 1;
 
     csp->index_bits = 0;
     while (csp->index_mask & (1 << csp->index_bits)) {
-              csp->index_bits++;
+        csp->index_bits++;
     }
 
     csp->block_bits = 0;
     while (csp->block_mask & (1 << csp->block_bits)) {
-              csp->block_bits++;
+        csp->block_bits++;
     }
 
+    // Initialize cache slots
     for (int i = 0; i < CACHE_MAX_SLOTS; i++) {
         csp->slots[i].valid = 0;
         csp->slots[i].tag = 0;
+        csp->slots[i].timestamp = 0;
         for (int j = 0; j < CACHE_MAX_BLOCK_SIZE; j++) {
             csp->slots[i].block[j] = 0;
         }
-        // timestamp only used for SA cache
-        csp->slots[i].timestamp = 0;
     }
 
+    // Reset statistics
     csp->refs = 0;
     csp->hits = 0;
     csp->misses = 0;
@@ -166,23 +179,20 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
     if (!slot_found) {
         if (slot_invalid) {
             slot = slot_invalid;
-            verbose("  cache tag (%X) miss for set %d tag %X addr %X (fill invalid slot)\n",
-                    slot->tag, set_index, tag, addr);
-            csp->misses += 1;
-            // Miss due to tag collision is a "hot" miss
             csp->misses_cold += 1;
         } else {
-            // Always pick first slot in set - CHANGE TO LRU
-            slot = &(csp->slots[set_base]);
-
-            verbose("  cache tag (%X) miss for set %d tag %X addr %X (evict address %X)\n",
-                    slot->tag, set_index, tag, addr, 
-                    ((slot->tag << (csp->index_bits + 2)) | (set_index << 2)));
-
-            csp->misses += 1;
-            // Miss due to tag collision is a "hot" miss
+            // Find LRU slot in the set
+            uint64_t oldest_time = UINT64_MAX;
+            for (int i = 0; i < csp->ways; i++) {
+                struct cache_slot_st *current = &csp->slots[set_base + i];
+                if (current->timestamp < oldest_time) {
+                    oldest_time = current->timestamp;
+                    slot = current;
+                }
+            }
             csp->misses_hot += 1;
         }
+        csp->misses += 1;
     }
 
     if (!hit) {
@@ -203,6 +213,12 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
 uint32_t cache_lookup(struct cache_st *csp, uint64_t addr) {
     uint32_t data;
 
+    // If no cache simulation, just return the memory value
+    if (csp->type == CACHE_NONE) {
+        return *((uint32_t *) addr);
+    }
+
+    // Perform cache lookup based on cache type
     if (csp->type == CACHE_DM) {
         data = cache_lookup_dm(csp, addr);
     } else if (csp->type == CACHE_SA) {
@@ -210,5 +226,6 @@ uint32_t cache_lookup(struct cache_st *csp, uint64_t addr) {
     } else {
         data = *((uint32_t *) addr);
     }
+
     return data;
 }
