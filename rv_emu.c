@@ -64,10 +64,7 @@ static void emu_r_type(rv_state *state, uint32_t iw) {
             unsupported("R-type funct7 OR", funct7);
         }
     } else if (funct3 == 0b100) {
-        if (funct7 == 0b0000000) {
-            // XOR: Full 64-bit XOR
-            state->regs[rd] = state->regs[rs1] ^ state->regs[rs2];
-        } else if (funct7 == 0b0000001) {
+        if (funct7 == 0b0000001) {
             // DIV (signed)
             state->regs[rd] = (int64_t)state->regs[rs1] / (int64_t)state->regs[rs2];
         } else {
@@ -184,10 +181,6 @@ static void emu_load(rv_state *state, uint32_t iw) {
         state->regs[rd] = *(int64_t*)addr;
     } else if (funct3 == 0b100) { // LBU (byte, unsigned)
         state->regs[rd] = *(uint8_t*)addr;
-    } else if (funct3 == 0b101) { // LHU (halfword, unsigned)
-        state->regs[rd] = *(uint16_t*)addr;
-    } else if (funct3 == 0b110) { // LWU (word, unsigned)
-        state->regs[rd] = *(uint32_t*)addr;
     } else {
         unsupported("Load funct3", funct3);
     }
@@ -216,8 +209,6 @@ static void emu_store(rv_state *state, uint32_t iw) {
 
     if (funct3 == 0b000) { // SB (store byte)
         *(uint8_t*)addr = state->regs[rs2] & 0xFF;
-    } else if (funct3 == 0b001) { // SH (store halfword)
-        *(uint16_t*)addr = state->regs[rs2] & 0xFFFF;
     } else if (funct3 == 0b010) { // SW (store word)
         *(uint32_t*)addr = state->regs[rs2] & 0xFFFFFFFF;
     } else if (funct3 == 0b011) { // SD (store doubleword)
