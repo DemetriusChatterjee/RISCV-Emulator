@@ -146,6 +146,8 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
         if (slot->valid && slot->tag == tag) {
             csp->hits += 1;
             slot->timestamp = csp->refs;
+            verbose("  cache tag hit for set %d way %d tag %X addr %lX\n",
+                    set_index, i, tag, addr);
             return slot->block[b_index];
         }
     }
@@ -157,6 +159,8 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
         if (!csp->slots[set_base + i].valid) {
             slot = &csp->slots[set_base + i];
             csp->misses_cold += 1;
+            verbose("  cache tag miss for set %d way %d tag %X addr %lX (cold)\n",
+                    set_index, i, tag, addr);
             break;
         }
     }
@@ -173,6 +177,8 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
         }
         slot = &csp->slots[set_base + lru];
         csp->misses_hot += 1;
+        verbose("  cache tag miss for set %d way %d tag %X addr %lX (hot)\n",
+                set_index, lru, tag, addr);
     }
 
     // Load the block
