@@ -4,47 +4,34 @@
 #include "rv_emu.h"
     
 void cache_init(struct cache_st *csp) {
+
     if (csp->type == CACHE_NONE) {
         return;
     }
 
-    // Validate cache parameters
-    if (csp->size <= 0 || csp->block_size <= 0 || csp->ways <= 0) {
-        csp->type = CACHE_NONE;  // Disable cache if invalid parameters
-        return;
-    }
-
-    // Ensure size is power of 2
-    if ((csp->size & (csp->size - 1)) != 0) {
-        csp->type = CACHE_NONE;
-        return;
-    }
-
-    // Calculate masks and bits
     csp->block_mask = (csp->block_size) - 1;
     csp->index_mask = ((csp->size / csp->block_size) / csp->ways) - 1;
 
     csp->index_bits = 0;
     while (csp->index_mask & (1 << csp->index_bits)) {
-        csp->index_bits++;
+              csp->index_bits++;
     }
 
     csp->block_bits = 0;
     while (csp->block_mask & (1 << csp->block_bits)) {
-        csp->block_bits++;
+              csp->block_bits++;
     }
 
-    // Initialize cache slots
     for (int i = 0; i < CACHE_MAX_SLOTS; i++) {
         csp->slots[i].valid = 0;
         csp->slots[i].tag = 0;
-        csp->slots[i].timestamp = 0;
         for (int j = 0; j < CACHE_MAX_BLOCK_SIZE; j++) {
             csp->slots[i].block[j] = 0;
         }
+        // timestamp only used for SA cache
+        csp->slots[i].timestamp = 0;
     }
 
-    // Reset statistics
     csp->refs = 0;
     csp->hits = 0;
     csp->misses = 0;
@@ -89,11 +76,11 @@ uint32_t cache_lookup_dm(struct cache_st *csp, uint64_t addr) {
     uint64_t tag;
     uint64_t index;
     uint64_t b_index;
-    uint64_t b_base;
     struct cache_slot_st *slot;
-    uint32_t data = 0;
+    uint32_t data;
 
-    b_index = 0; // Need to change for block size > 1
+    // Calculate block offset and index properly
+    b_index = (addr >> 2) & (csp->block_size - 1);  // Block offset
     index = (addr >> (csp->block_bits + 2)) & csp->index_mask;
     tag = addr >> (csp->index_bits + csp->block_bits + 2);
 
@@ -101,15 +88,12 @@ uint32_t cache_lookup_dm(struct cache_st *csp, uint64_t addr) {
 
     csp->refs += 1;
     if (slot->valid && (slot->tag == tag)) {
-        // hit
         csp->hits += 1;
         data = slot->block[b_index];
-
+        
         verbose("  cache tag hit for index %d tag %X addr %lX\n",
                 index, tag, addr);
-
     } else {
-        // miss
         csp->misses += 1;
         if (slot->valid == 0) {
             csp->misses_cold += 1;
@@ -119,12 +103,17 @@ uint32_t cache_lookup_dm(struct cache_st *csp, uint64_t addr) {
             csp->misses_hot += 1;
             verbose("  cache tag (%X) miss for index %d tag %X addr %X (hot)\n",
                     slot->tag, index, tag, addr);
-            
         }
+        
+        // On miss, load the entire block
+        uint64_t block_base = addr & ~((1ULL << (csp->block_bits + 2)) - 1);
+        for (int i = 0; i < csp->block_size; i++) {
+            uint64_t block_addr = block_base + (i << 2);
+            slot->block[i] = *((uint32_t *)block_addr);
+        }
+        
         slot->valid = 1;
         slot->tag = tag;
-
-        // Need to change for block size > 1
         data = slot->block[b_index];
     }
     
@@ -135,10 +124,6 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
     bool hit = false;
     uint32_t value;
 
-    // Didn't allocate any cache. I guess that's a miss?
-    // This should not happen in our code as we don't simulate unless
-    // cache_size > 0
-
     if (0 == csp->size) {
         csp->misses += 1;
         return *((uint32_t *) addr);
@@ -146,12 +131,10 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
 
     csp->refs += 1;
 
-    uint64_t tag = addr >> (csp->index_bits + csp->block_bits + 2);
-
-    uint64_t b_index = 1; // Need to change for block size > 1
-
-    uint64_t b_base;
+    // Calculate indices and tag
+    uint64_t b_index = (addr >> 2) & (csp->block_size - 1);  // Block offset
     int set_index = (addr >> (csp->block_bits + 2)) & csp->index_mask;
+    uint64_t tag = addr >> (csp->index_bits + csp->block_bits + 2);
     int set_base = set_index * csp->ways;
 
     struct cache_slot_st *slot = NULL;
@@ -159,52 +142,52 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
     struct cache_slot_st *slot_invalid = NULL;
 
     // Check each slot in the set
-    for (int i = 0; i < 4; i += 1) {
+    for (int i = 0; i < csp->ways; i++) {
         slot = &csp->slots[set_base + i];
         if (slot->valid) {
             if (tag == slot->tag) {
-                verbose("  cache tag hit for set %d way %d tag %X addr %lX\n",
-                        set_index, i, tag, addr);
                 hit = true;
                 slot_found = slot;
                 csp->hits++;
-                break;
+                value = slot->block[b_index];
+                slot->timestamp = csp->refs;
+                return value;
             }
         } else {
-            // Save invalid slot in case of miss
             slot_invalid = slot;
         }
     }
 
-    if (!slot_found) {
-        if (slot_invalid) {
-            slot = slot_invalid;
-            csp->misses_cold += 1;
-        } else {
-            // Find LRU slot in the set
-            uint64_t oldest_time = UINT64_MAX;
-            for (int i = 0; i < csp->ways; i++) {
-                struct cache_slot_st *current = &csp->slots[set_base + i];
-                if (current->timestamp < oldest_time) {
-                    oldest_time = current->timestamp;
-                    slot = current;
-                }
+    // If we get here, we had a miss
+    csp->misses += 1;
+    if (slot_invalid) {
+        slot = slot_invalid;
+        csp->misses_cold += 1;
+    } else {
+        // Find LRU slot in the set
+        uint64_t oldest_time = UINT64_MAX;
+        for (int i = 0; i < csp->ways; i++) {
+            struct cache_slot_st *current = &csp->slots[set_base + i];
+            if (current->timestamp < oldest_time) {
+                oldest_time = current->timestamp;
+                slot = current;
             }
-            csp->misses_hot += 1;
         }
-        csp->misses += 1;
+        csp->misses_hot += 1;
     }
 
-    if (!hit) {
-        // Need to change for block size > 1        
-        slot->block[b_index] = *((uint32_t *) addr);
-        slot->tag = tag;
-        slot->valid = true;
+    // On miss, load the entire block
+    uint64_t block_base = addr & ~((1ULL << (csp->block_bits + 2)) - 1);
+    for (int i = 0; i < csp->block_size; i++) {
+        uint64_t block_addr = block_base + (i << 2);
+        slot->block[i] = *((uint32_t *)block_addr);
     }
-
-    value = slot->block[b_index];        
-
+    
+    slot->tag = tag;
+    slot->valid = true;
     slot->timestamp = csp->refs;
+    value = slot->block[b_index];
+    
     return value;
 }
 
@@ -213,12 +196,6 @@ uint32_t cache_lookup_sa(struct cache_st *csp, uint64_t addr) {
 uint32_t cache_lookup(struct cache_st *csp, uint64_t addr) {
     uint32_t data;
 
-    // If no cache simulation, just return the memory value
-    if (csp->type == CACHE_NONE) {
-        return *((uint32_t *) addr);
-    }
-
-    // Perform cache lookup based on cache type
     if (csp->type == CACHE_DM) {
         data = cache_lookup_dm(csp, addr);
     } else if (csp->type == CACHE_SA) {
@@ -226,6 +203,5 @@ uint32_t cache_lookup(struct cache_st *csp, uint64_t addr) {
     } else {
         data = *((uint32_t *) addr);
     }
-
     return data;
 }
