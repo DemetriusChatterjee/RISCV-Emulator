@@ -234,11 +234,14 @@ static void emu_store(rv_state *state, uint32_t iw) {
 
 static void rv_one(rv_state *state) {
     uint32_t iw;
+    
+    // Always use cache lookup if cache simulation is enabled
     if (state->cache_sim) {
-        iw = cache_lookup(&state->i_cache, (uint64_t)state->pc);
+        iw = cache_lookup(&state->i_cache, state->pc);
     } else {
         iw = *((uint32_t*) state->pc);
     }
+
     uint32_t opcode = iw & 0b1111111;
 
     if (state->analyze) state->analysis.i_count++;
@@ -246,12 +249,6 @@ static void rv_one(rv_state *state) {
 #if DEBUG
     printf("iw: %x\n", iw);
 #endif
-
-    // Add check for null instruction (program termination)
-    if (iw == 0) {
-        state->pc = RV_STOP;
-        return;
-    }
 
     switch (opcode) {
         case 0b0110011:
@@ -337,7 +334,7 @@ void rv_init(rv_state *state, uint32_t *target,
     state->analysis.b_taken = 0;
     state->analysis.b_not_taken = 0;
 
-    // Initialize instruction cache
+    // Initialize instruction cache if cache simulation is enabled
     if (state->cache_sim) {
         cache_init(&state->i_cache);
     }
